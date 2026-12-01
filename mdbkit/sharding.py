@@ -42,6 +42,8 @@ DATA_OPS = frozenset({"find", "aggregate", "getMore", "count", "distinct",
                       "insert", "update", "delete", "findAndModify"})
 # Errors that mean the database could not serve the operation, as opposed
 # to a client mistake (DuplicateKey, a bad query) or a client hanging up.
+SHUTDOWN_ERRORS = ("InterruptedAtShutdown", "ShutdownInProgress")
+
 SERIOUS_ERRORS = frozenset({
     "FailedToSatisfyReadPreference", "HostUnreachable", "NetworkTimeout",
     "MaxTimeMSExpired", "ExceededTimeLimit", "NotWritablePrimary",
@@ -325,10 +327,21 @@ def findings(st: ShardingState, routed_shapes=None) -> list:
                 rs, host, len(events), _hm(min(stamps, default=None)),
                 _hm(max(stamps, default=None)),
                 " (%s)" % ", ".join(c for c, _ in codes.most_common(2)) if codes else ""))
+        # A member that was stopped or restarted tells its peers first: their
+        # first error from it is InterruptedAtShutdown / ShutdownInProgress.
+        stopped = [k for k, events in st.host_failures.items()
+                   if events and events[0][1] in SHUTDOWN_ERRORS]
+        detail = "The replica set monitor could not reach %d member(s)." % len(st.host_failures)
+        if stopped:
+            detail += (" %s shutting down when first lost (%s), which is a stop "
+                       "or a restart rather than a crash." % (
+                           "All of them were" if len(stopped) == len(st.host_failures)
+                           else "%d of them were" % len(stopped),
+                           " / ".join(sorted({st.host_failures[k][0][1] for k in stopped}))))
+        all_stopped = len(stopped) == len(st.host_failures)
         out.append(Finding(
-            "WARN" if not st.no_primary else "CRIT",
-            "Members unreachable",
-            "The replica set monitor could not reach %d member(s)." % len(st.host_failures),
+            "WARN" if not st.no_primary or all_stopped else "CRIT",
+            "Members unreachable", detail,
             rows, "Were they restarted, overloaded or partitioned at those times?"))
 
     # --- failed operations ---------------------------------------------

@@ -146,10 +146,12 @@ def render_queries(results: List[ShapeStats], stats: ParseStats,
             f"{s.docs_examined:,}" if s.docs_examined else "-",
             scan,
             _plan_label(s),
-            s.shape.pretty()[:55],
+            s.query_hash,
+            s.shape.pretty()[:50],
         ))
     parts.append(_table(
-        ["namespace", "op", "count", "cumMs", "mean", "max", "docsEx", "scan", "plan", "shape"],
+        ["namespace", "op", "count", "cumMs", "mean", "max", "docsEx", "scan", "plan",
+         "queryHash", "shape"],
         rows,
     ))
     parts.append("")
@@ -160,6 +162,9 @@ def render_queries(results: List[ShapeStats], stats: ParseStats,
         "plan   = most common query plan; COLLSCAN/+SORT = index needed;\n"
         "         +SPILL = wrote temporary files to disk (sort/group too big for memory)\n"
         "         empty plan (?) = plan not present in log (below slowms threshold)\n"
+        "queryHash = mongod's own id for the shape (planCacheShapeHash from 8.0);\n"
+        "         +N = the shape had N more. Full log lines for one:\n"
+        "         mdbkit filter <log> --query-hash <hash>; details: --shape <hash>\n"
         "next   : mdbkit advise <log> [--ns <namespace>] for index candidates"
     )
     timed = [r for r in results if r.timed_count]
@@ -199,10 +204,11 @@ def _render_router_queries(results: List[ShapeStats], parts: List[str],
             ("%d/%d" % (all_runs, s.count)) if total >= 2 and s.routed else "-",
             ("%.0f%%" % (100.0 * s.remote_wait_ms / s.total_ms))
             if s.routed and s.total_ms else "-",
-            s.shape.pretty()[:55],
+            s.query_hash,
+            s.shape.pretty()[:50],
         ))
     parts.append(_table(["namespace", "op", "count", "cumMs", "mean", "max",
-                         "shards", "to all", "shard wait", "shape"], rows))
+                         "shards", "to all", "shard wait", "queryHash", "shape"], rows))
     parts.append("")
     parts.append(
         "This is a mongos (router) log: it records how each query was routed,\n"
@@ -212,6 +218,8 @@ def _render_router_queries(results: List[ShapeStats], parts: List[str],
         "             usually a filter without the shard key, or a range that\n"
         "             spans every shard\n"
         "shard wait = share of the time spent waiting for the shards\n"
+        "queryHash  = mongod's id for the shape, the same on the shards: find the\n"
+        "             shape there with mdbkit queries <shard log> --shape <hash>\n"
         "next       : mdbkit queries <shard log> for plans; mdbkit triage <this log>"
         % (total, "in this cluster" if known else
            "here: the most any query reached, since the log does not list the shards"))
@@ -653,19 +661,39 @@ def render_shape_detail(s, stats) -> str:
         parts.append("resources")
         parts.extend("  " + e for e in extra)
         parts.append("")
-    if s.query_shape_hashes or s.plan_cache_hashes:
-        parts.append("server identifiers")
+    if s.query_shape_hashes or s.plan_cache_hashes or s.plan_cache_keys:
+        parts.append("server identifiers (find this shape's log lines, plan cache entry or query settings)")
+
+        def listed(bucket, limit=4):
+            items = ["%s (%dx)" % kv for kv in bucket.most_common(limit)]
+            if len(bucket) > limit:
+                items.append("+%d more" % (len(bucket) - limit))
+            return ", ".join(items) if len(bucket) > 1 else bucket.most_common(1)[0][0]
+        if s.plan_cache_hashes:
+            parts.append("  queryHash          : %s" % listed(s.plan_cache_hashes))
+            parts.append("    (named planCacheShapeHash from 8.0, which logs both)")
+        if s.plan_cache_keys:
+            parts.append("  planCacheKey       : %s" % listed(s.plan_cache_keys))
+        if s.query_shape_hashes:
+            parts.append("  queryShapeHash     : %s" % listed(s.query_shape_hashes, 2))
+        first = (s.plan_cache_hashes or s.query_shape_hashes).most_common(1)[0][0]
+        parts.append("  the full log lines : mdbkit filter <log> --query-hash %s --last 5" % first)
+        parts.append("  as runnable explain: mdbkit filter <log> --query-hash %s --last 1 --as-explain"
+                     % first)
+        if s.plan_cache_hashes and not s.routed:
+            db, _, coll = s.shape.ns.partition(".")
+            parts.append("  plan cache entry   : db.getSiblingDB(\"%s\").getCollection(\"%s\")"
+                         ".aggregate([{$planCacheStats: {}}, {$match: {queryHash: \"%s\"}}])"
+                         % (db, coll, s.plan_cache_hashes.most_common(1)[0][0]))
+            parts.append("    (run on the member that logged it; only queries that had "
+                         "more than one candidate plan are cached)")
         if s.query_shape_hashes:
             h = s.query_shape_hashes.most_common(1)[0][0]
-            parts.append("  queryShapeHash     : %s" % h)
             # Query settings apply to find, distinct and aggregate only.
             base_op = s.shape.operation.replace("getMore(", "").rstrip(")")
             if base_op in ("find", "distinct", "aggregate"):
-                parts.append("    pin or block this shape without a code change (8.0+):")
+                parts.append("  pin or block this shape without a code change (8.0+):")
                 parts.append("    db.adminCommand({setQuerySettings: \"%s\", settings: {...}})" % h)
-        if s.plan_cache_hashes:
-            parts.append("  planCacheShapeHash : %s  (queryHash before 8.0)"
-                         % s.plan_cache_hashes.most_common(1)[0][0])
         parts.append("")
     if s.shape.operation == "insert":
         if s.waiting_pct is not None and s.waiting_pct >= 40:

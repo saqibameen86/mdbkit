@@ -53,6 +53,9 @@ work. The principles are not negotiable.
 * **0.7** `host`, for hosts running many mongods.
 * **0.8** (long-term release) sharded clusters, `indexes`, and every triage
   detector checked against real failures on 6.0 to 9.0.
+* **0.8.1** `queryHash` in the `queries` table, `--shape <hash>`,
+  `filter --query-hash` (issue #1); re-checked on 9.0.8, 8.3.17, 8.0.38
+  and 7.0.48.
 
 ## Ideas, not scheduled
 

@@ -230,6 +230,7 @@ class ShapeStats:
     # MongoDB 8.0+ server-computed identifiers for this shape.
     query_shape_hashes: Counter = field(default_factory=Counter)
     plan_cache_hashes: Counter = field(default_factory=Counter)
+    plan_cache_keys: Counter = field(default_factory=Counter)
     query_frameworks: Counter = field(default_factory=Counter)
     # Disk spilling: hasSortStage+usedDisk on older versions, <stage>Spills
     # counters from 8.1.
@@ -285,6 +286,7 @@ class ShapeStats:
 
         for key, bucket in (("queryShapeHash", self.query_shape_hashes),
                             ("planCacheShapeHash", self.plan_cache_hashes),
+                            ("planCacheKey", self.plan_cache_keys),
                             ("queryFramework", self.query_frameworks)):
             value = attr.get(key)
             if key == "planCacheShapeHash" and value is None:
@@ -335,6 +337,28 @@ class ShapeStats:
     @property
     def max_shards(self) -> int:
         return max(self.shard_counts) if self.shard_counts else 0
+
+    @property
+    def query_hash(self) -> str:
+        """The queryHash (planCacheShapeHash from 8.0) seen most often for
+        this shape, as the table shows it: "-" if the log has none, and
+        "+N" when mongod gave the shape more than one."""
+        if not self.plan_cache_hashes:
+            return "-"
+        top = self.plan_cache_hashes.most_common(1)[0][0]
+        more = len(self.plan_cache_hashes) - 1
+        return top if not more else "%s+%d" % (top, more)
+
+    def has_hash(self, wanted: str) -> bool:
+        """Whether any line of this shape carried this queryHash,
+        planCacheShapeHash, planCacheKey or queryShapeHash (case ignored; a
+        queryShapeHash may be given by its first 8+ characters)."""
+        wanted = wanted.strip().upper()
+        for bucket in (self.plan_cache_hashes, self.plan_cache_keys):
+            if any(h.upper() == wanted for h in bucket):
+                return True
+        return len(wanted) >= 8 and any(h.upper().startswith(wanted)
+                                        for h in self.query_shape_hashes)
 
     def all_shard_runs(self, total_shards: int) -> int:
         """Executions sent to every shard (scatter-gather)."""
@@ -397,6 +421,7 @@ class ShapeStats:
             "queuedMicros": self.queued_us or None,
             "queryShapeHashes": dict(self.query_shape_hashes.most_common()),
             "planCacheShapeHashes": dict(self.plan_cache_hashes.most_common()),
+            "planCacheKeys": dict(self.plan_cache_keys.most_common()),
             "queryFrameworks": dict(self.query_frameworks),
             "spills": self.spills,
             "spilledBytes": self.spilled_bytes,

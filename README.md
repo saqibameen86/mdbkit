@@ -11,7 +11,8 @@ triage, sharded clusters, hosts running many mongods, a startup
 configuration audit, and diagnostic-data (FTDC) decoding. For MongoDB 4.4
 through 9.0, from the terminal, without connecting to anything.
 **[Tested against real MongoDB 9.0.2, 8.3.11, 8.0.32, 7.0.43 and 6.0.29](#compatibility)**
-— replica sets, standalones and sharded clusters (October 2026).
+— replica sets, standalones and sharded clusters (October 2026) — and
+re-checked on 9.0.8, 8.3.17, 8.0.38 and 7.0.48 (December 2026).
 
 A spiritual successor to mtools' log tools, which never learned to read the
 JSON log format introduced in 4.4.
@@ -243,7 +244,15 @@ updates — upgrades are always explicit.
 **Tested against (October 2026):** MongoDB **9.0.2**, **8.3.11**, **8.0.32**
 (LTS), **7.0.43** (LTS) and **6.0.29**, the newest release in each series at
 the time: replica sets and standalones on all five, and sharded clusters
-(mongos, shards and config servers) on 6.0, 7.0, 8.0 and 9.0. mdbkit reads the structured JSON log format, so anything
+(mongos, shards and config servers) on 6.0, 7.0, 8.0 and 9.0.
+
+**Re-checked (December 2026)** on the newest patches, **9.0.8**, **8.3.17**,
+**8.0.38** and **7.0.48**: each was run as a replica set (seeded, its primary
+killed and restarted, stepped down) and every command was run on the result;
+9.0.8 and 8.0.38 also as a sharded cluster. None of these patches changed a
+log field, message or metric that mdbkit reads.
+
+mdbkit reads the structured JSON log format, so anything
 from **4.4** onwards works; 4.2 and earlier wrote plain text logs and are not
 supported.
 
@@ -643,6 +652,7 @@ query with different parameters is counted once.
 | `--min-ms N` | 0 | Ignore operations faster than N milliseconds |
 | `--include-system` | off | Include internal `admin`/`config`/`local` namespaces (hidden by default — they are server housekeeping, not your workload) |
 | `--report FILE` | | Write a shareable `.md` or `.html` report instead (see [Shareable reports](#shareable-reports----report-file)) |
+| `--shape N` or `--shape HASH` | | Full detail on one shape: row N of the table, or the shape with this `queryHash`, `planCacheShapeHash`, `planCacheKey` or `queryShapeHash` |
 | `--json` | | Machine-readable output |
 
 **Reading the columns:**
@@ -654,6 +664,7 @@ query with different parameters is counted once.
 | `docsEx` | Documents examined, summed across all occurrences |
 | `scan` | Documents examined per document returned. `1:1` is ideal; `3444:1` means a missing or weak index |
 | `plan` | The plan MongoDB chose: `COLLSCAN` (no index), `IXSCAN{fields}` (index used), `IDHACK` (`_id` lookup), `+SORT` (in-memory sort), `+SPILL` (wrote temporary files to disk). `?` = the plan was not recorded on that line |
+| `queryHash` | MongoDB's own identifier for the shape, from the log (called `planCacheShapeHash` from 8.0, which logs both names). `+N` = mongod gave this shape N more. `-` = the log lines carry none (inserts, some updates, and 8.0+ `EXPRESS` lookups, which skip the planner) |
 | `shape` | Fields and operators queried, with the sort |
 
 Two kinds of row are worth knowing about. A `getMore(find)` or
@@ -677,6 +688,7 @@ mdbkit queries mongod.log --sort scanRatio --limit 10
 mdbkit queries mongod.log --min-ms 500 --json
 mdbkit queries "mongod.log*"              # rotated logs as one stream
 mdbkit queries mongod.log --shape 1       # drill into the worst offender
+mdbkit queries mongod.log --shape 0F877C7D   # the same, by its queryHash
 ```
 
 `--shape N` expands one row of the table. On an 8.0+ log it also shows where
@@ -710,17 +722,37 @@ resources
   disk spills   : 159 (13.6 GiB written)
   CPU time      : 5.5m total
 
-server identifiers
+server identifiers (find this shape's log lines, plan cache entry or query settings)
+  queryHash          : 0F877C7D
+    (named planCacheShapeHash from 8.0, which logs both)
+  planCacheKey       : 8F21BC04
   queryShapeHash     : BDC6B796B132EBAF671210F40FC5155C05ED250F79996E68DC6C620CBD8972AE
-    pin or block this shape without a code change (8.0+):
-    db.adminCommand({setQuerySettings: "BDC6...72AE", settings: {...}})
-  planCacheShapeHash : 0F877C7D  (queryHash before 8.0)
+  the full log lines : mdbkit filter <log> --query-hash 0F877C7D --last 5
+  as runnable explain: mdbkit filter <log> --query-hash 0F877C7D --last 1 --as-explain
+  plan cache entry   : db.getSiblingDB("shop").getCollection("events").aggregate([{$planCacheStats: {}}, {$match: {queryHash: "0F877C7D"}}])
+    (run on the member that logged it; only queries that had more than one candidate plan are cached)
+  pin or block this shape without a code change (8.0+):
+    db.adminCommand({setQuerySettings: "BDC6B796...", settings: {...}})
 ```
 
-The `queryShapeHash` is the same value MongoDB shows in `explain`, the
-profiler, `$currentOp` and `$queryStats`, so you can follow one shape
-across all of them. mdbkit only prints the `setQuerySettings` command. It
-never runs it.
+**From a shape back to the query.** The table groups thousands of log lines
+into a few shapes; the hashes take you back to the lines themselves.
+`queryHash` (8 characters) is in the slow-query lines of operations that
+went through the query planner, on mongod and on mongos (checked on 6.0 to
+9.0); for a find, the mongos value matches the shards' (checked on 9.0). `filter --query-hash` prints those
+lines, or rebuilds the latest as a runnable `explain`:
+
+```bash
+mdbkit queries mongod.log                                      # note the queryHash of the shape you want
+mdbkit filter  mongod.log --query-hash 0F877C7D --last 5       # its full log lines
+mdbkit filter  mongod.log --query-hash 0F877C7D --last 1 --as-explain
+```
+
+The same `queryHash` finds the shape's plan cache entry (checked on real
+7.0 and 9.0 servers), and the 8.0+ `queryShapeHash` is the value MongoDB
+shows in `explain`, the profiler, `$currentOp` and `$queryStats`, and that
+`setQuerySettings` takes. mdbkit only prints those commands. It never runs
+them.
 
 ---
 
@@ -775,6 +807,7 @@ it chains with other tools (including mdbkit itself).
 | `--to TIMESTAMP` | Upper time bound (inclusive) |
 | `--msg TEXT` | Substring match on the message field |
 | `--failed` | Only operations that ended in an error (logged with an `errName`) |
+| `--query-hash HASH` | Only operations with this `queryHash`, `planCacheShapeHash`, `planCacheKey` or `queryShapeHash` (as `queries` shows them; case ignored, and a `queryShapeHash` may be shortened to its first 8+ characters) |
 | `--limit N` | Print only the **first** N matches |
 | `--last N` | Print only the **last** N matches — usually what you want during an incident |
 | `--as-explain` | Rebuild each matching slow query as a runnable `mongosh` `.explain()` command instead of printing the raw log line |
@@ -1525,6 +1558,13 @@ Linux box the database actually runs on.
 **v0.8 is a long-term release.** Nothing further is scheduled. Bug reports
 are still read, and misread log lines are still the most useful thing to
 send.
+
+**Shipped in v0.8.1:** the `queryHash` of each shape in the `queries`
+table, `queries --shape <hash>` and `filter --query-hash`, to go from a
+shape back to its full log lines
+([#1](https://github.com/saqibameen86/mdbkit/issues/1)). Checked against
+MongoDB 9.0.8, 8.3.17, 8.0.38 and 7.0.48, the newest patches in December
+2026.
 
 **Shipped in v0.8:**
 

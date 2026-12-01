@@ -1,7 +1,7 @@
 # Real MongoDB output
 
-Captured from official MongoDB builds (6.0.29, 7.0.43, 8.0.32, 8.3.11, 9.0.2)
-run with `mdbkit lab` on a scratch VM in October 2026, then trimmed to the
+Captured from official MongoDB builds (6.0.29, 7.0.43, 8.0.32, 8.3.11, 9.0.2,
+and 9.0.8) run with `mdbkit lab` on a scratch VM in October and December 2026, then trimmed to the
 lines the tests need. Nothing here is from a real deployment; hostnames,
 paths and data are the lab's own.
 
@@ -26,3 +26,4 @@ paths and data are the lab's own.
 | `failures/<version>/ftdc-pressure` | FTDC from a standalone with a 256 MB cache and one eviction thread while four writers rewrote a 1 GB working set |
 | `failures/<version>/ftdc-checkpoint` | FTDC from a standalone frozen with SIGSTOP for 70 s in the middle of a checkpoint, so the checkpoint ran for over a minute |
 | `failures/9.0.2/checkpoint.log.gz` | That standalone's log: 8.3+ logs "Checkpoint has been running for N seconds" at the default level (6.0-8.0 do not) |
+| `sharded/9.0.8/` | A 9.0.8 cluster from `mdbkit lab --shards 2` (December 2026): the mongos log (stopped last, so it saw every member shut down) and one shard's, with the same `queryHash` for the same find on both |

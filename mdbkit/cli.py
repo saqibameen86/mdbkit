@@ -68,15 +68,32 @@ def cmd_queries(args) -> int:
               file=sys.stderr)
     if getattr(args, "shape", None):
         from .render import render_shape_detail
-        idx = args.shape - 1
-        if idx < 0 or idx >= len(results):
-            print("error: --shape %d is out of range (1..%d)"
-                  % (args.shape, len(results)), file=sys.stderr)
-            return 2
-        if args.json:
-            print(dump_json(results[idx].to_dict()))
+        if isinstance(args.shape, str):
+            # by hash: look through every shape, not only the --limit shown
+            every = agg.results(sort_by=args.sort, limit=0)
+            found = [r for r in every if r.has_hash(args.shape)]
+            if not found:
+                print("error: no slow operation in this log has %s as its "
+                      "queryHash, planCacheShapeHash, planCacheKey or "
+                      "queryShapeHash" % args.shape, file=sys.stderr)
+                return 2
+            if len(found) > 1 and not args.json:
+                print("note: %d rows of the table carry %s (a query and the "
+                      "getMores reading its cursor, or shapes mdbkit splits where "
+                      "mongod does not); showing each" % (len(found), args.shape),
+                      file=sys.stderr)
         else:
-            print(render_shape_detail(results[idx], stats))
+            idx = args.shape - 1
+            if idx < 0 or idx >= len(results):
+                print("error: --shape %d is out of range (1..%d)"
+                      % (args.shape, len(results)), file=sys.stderr)
+                return 2
+            found = [results[idx]]
+        if args.json:
+            data = [r.to_dict() for r in found]
+            print(dump_json(data[0] if len(data) == 1 else data))
+        else:
+            print("\n\n".join(render_shape_detail(r, stats) for r in found))
         return 0
     if args.report:
         from .report import Report, stamp
@@ -89,18 +106,18 @@ def cmd_queries(args) -> int:
                      round(s.mean_ms), s.max_ms, _shards_label(s),
                      ("%d/%d" % (s.all_shard_runs(total), s.count))
                      if total >= 2 and s.routed else "-",
-                     s.shape.pretty()[:80]] for s in results]
+                     s.query_hash, s.shape.pretty()[:80]] for s in results]
             rep.table("Slow query shapes (mongos)",
                       ["namespace", "op", "count", "cumMs", "mean", "max",
-                       "shards", "to all %d" % total, "shape"], rows)
+                       "shards", "to all %d" % total, "queryHash", "shape"], rows)
         else:
             rows = [[s.shape.ns, s.shape.operation, s.count, s.total_ms,
                      round(s.mean_ms), s.max_ms, s.docs_examined,
                      ("%.0f:1" % s.scan_ratio) if s.n_returned else "-",
-                     s.shape.pretty()[:80]] for s in results]
+                     s.query_hash, s.shape.pretty()[:80]] for s in results]
             rep.table("Slow query shapes",
                       ["namespace", "op", "count", "cumMs", "mean", "max",
-                       "docsEx", "scan", "shape"], rows)
+                       "docsEx", "scan", "queryHash", "shape"], rows)
         rep.text("Note",
                  "cumMs is time summed across all occurrences of a shape, not "
                  "a single query. Literal values are never included: these are "
@@ -154,6 +171,7 @@ def cmd_filter(args) -> int:
             ts_to=parse_when(args.ts_to) if args.ts_to else None,
             msg_contains=args.msg,
             failed=args.failed,
+            query_hash=args.query_hash,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -328,6 +346,20 @@ def _int_range(lo, hi=None, what="value"):
 
 NON_NEG = _int_range(0)
 POSITIVE = _int_range(1)
+
+
+def _shape_ref(value: str):
+    """--shape takes a row number or one of mongod's hashes for the shape."""
+    value = value.strip()
+    # 8+ hex characters is a hash, even all digits ("08260234"): no table
+    # has ten million rows
+    if len(value) >= 8 and all(c in "0123456789abcdefABCDEF" for c in value):
+        return value.upper()
+    if value.isdigit():
+        return POSITIVE(value)
+    raise argparse.ArgumentTypeError(
+        "expected a row number from the table, or a queryHash / queryShapeHash "
+        "(hex, at least 8 characters), got %r" % value[:80])
 
 
 # ------------------------------------------------------- safe terminal ----
@@ -782,9 +814,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "not your workload)")
     sp.add_argument("--report", metavar="FILE",
                     help="write a shareable .md or .html report instead")
-    sp.add_argument("--shape", type=POSITIVE, metavar="N",
-                    help="show full detail for shape N from the table "
-                         "(plans, clients, timings, scan ratio)")
+    sp.add_argument("--shape", type=_shape_ref, metavar="N|HASH",
+                    help="show full detail for shape N from the table, or for "
+                         "the shape with this queryHash / planCacheShapeHash / "
+                         "planCacheKey / queryShapeHash")
     sp.set_defaults(func=cmd_queries)
 
     sp = sub.add_parser("connections", help="connection churn by source IP and app")
@@ -801,6 +834,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from", dest="ts_from", help="ISO timestamp lower bound")
     sp.add_argument("--to", dest="ts_to", help="ISO timestamp upper bound")
     sp.add_argument("--msg", help="substring match on the msg field")
+    sp.add_argument("--query-hash", metavar="HASH",
+                    help="only operations with this queryHash, "
+                         "planCacheShapeHash, planCacheKey or queryShapeHash "
+                         "(as `queries` shows it)")
     sp.add_argument("--failed", action="store_true",
                     help="only operations that failed (logged with an errName)")
     sp.add_argument("--limit", type=NON_NEG, metavar="N",

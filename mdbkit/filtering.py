@@ -23,6 +23,7 @@ class Filter:
         ts_to: Optional[datetime] = None,
         msg_contains: Optional[str] = None,
         failed: bool = False,
+        query_hash: Optional[str] = None,
     ):
         self.component = component.upper() if component else None
         self.severity = severity.upper() if severity else None
@@ -32,6 +33,7 @@ class Filter:
         self.ts_to = ts_to
         self.msg_contains = msg_contains.lower() if msg_contains else None
         self.failed = failed
+        self.query_hash = query_hash.strip().upper() if query_hash else None
 
     def matches(self, entry: LogEntry) -> bool:
         if self.component and entry.component.upper() != self.component:
@@ -53,7 +55,32 @@ class Filter:
             return False
         if self.failed and not entry.attr.get("errName"):
             return False                  # operations that ended in an error
+        if self.query_hash and not matches_query_hash(entry.attr, self.query_hash):
+            return False
         return True
+
+
+# The identifiers mongod puts on a slow operation's log line. queryHash
+# (renamed planCacheShapeHash in 8.0, which logs both) and planCacheKey are
+# 8 hex characters; queryShapeHash (8.0+) is 64.
+HASH_FIELDS = ("queryHash", "planCacheShapeHash", "planCacheKey", "queryShapeHash")
+
+
+def matches_query_hash(attr, wanted: str) -> bool:
+    """Whether a log line carries this hash in any of HASH_FIELDS. Case is
+    ignored, and a queryShapeHash may be given by its first 8+ characters."""
+    if not isinstance(attr, dict):
+        return False
+    wanted = wanted.upper()
+    for key in HASH_FIELDS:
+        value = attr.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        value = value.upper()
+        if value == wanted or (key == "queryShapeHash" and len(wanted) >= 8
+                               and value.startswith(wanted)):
+            return True
+    return False
 
 
 def _lt(a: datetime, b: datetime) -> bool:

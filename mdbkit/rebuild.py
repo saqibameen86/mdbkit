@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from .parser import LogEntry
+from .parser import LogEntry, num
 
 # BSON/Extended-JSON wrappers we can render as mongosh constructors.
 _EJSON = {
@@ -88,6 +88,31 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
 
     base = 'db.getSiblingDB("%s").getCollection("%s")' % (db, coll)
     suffix = '.explain("%s")' % verbosity if explain else ""
+
+    # A single update or delete logged by the WRITE component (every real
+    # update line from 7.0 to 9.0): the command is the statement itself,
+    # {q, u, multi, upsert} or {q, limit}, and attr.type says which.
+    wtype = str(attr.get("type") or "")
+    if wtype in ("update", "remove", "delete") and "q" in command \
+            and "update" not in command and "delete" not in command:
+        q = command.get("q")
+        if not isinstance(q, dict):
+            return None
+        if wtype == "update":
+            u = command.get("u")
+            if not isinstance(u, (dict, list)):
+                return None
+            method = "updateMany" if command.get("multi") is True else "updateOne"
+            stmt = "%s.%s(%s, %s)" % (base, method, _js(q), _js(u))
+            what = "update"
+        else:
+            method = "deleteOne" if num(command.get("limit"), 0) == 1 else "deleteMany"
+            stmt = "%s.%s(%s)" % (base, method, _js(q))
+            what = "delete"
+        if explain:
+            return "%s.find(%s)%s   // %s predicate; the %s itself: %s" % (
+                base, _js(q), suffix, what, what, stmt)
+        return stmt
 
     if "find" in command:
         filt = command.get("filter")
