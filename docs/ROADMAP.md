@@ -56,6 +56,9 @@ work. The principles are not negotiable.
 * **0.8.1** `queryHash` in the `queries` table, `--shape <hash>`,
   `filter --query-hash` (issue #1); re-checked on 9.0.8, 8.3.17, 8.0.38
   and 7.0.48.
+* **0.8.2** security fix: names from a log or export are quoted in every
+  command mdbkit prints for you to paste; `--explain-script` fixed for
+  updates and deletes; CI actions pinned to commits with read-only access.
 
 ## Ideas, not scheduled
 

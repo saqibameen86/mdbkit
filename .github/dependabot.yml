@@ -1,0 +1,7 @@
+# mdbkit has no runtime dependencies. The only third-party code that runs on
+# its behalf is the GitHub Actions in CI, so that is what this keeps current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }

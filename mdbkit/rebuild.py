@@ -11,20 +11,21 @@ sensitive: it is a query, not a redacted shape.
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Optional, Tuple
 
 from .parser import LogEntry, num
+from .quoting import js_number, js_regex, js_str
 
 # BSON/Extended-JSON wrappers we can render as mongosh constructors.
 _EJSON = {
-    "$oid": lambda v: 'ObjectId("%s")' % v,
-    "$date": lambda v: 'ISODate("%s")' % v if isinstance(v, str)
-    else "new Date(%s)" % v,
-    "$numberLong": lambda v: "NumberLong(%s)" % v,
-    "$numberInt": lambda v: str(v),
-    "$numberDouble": lambda v: str(v),
-    "$numberDecimal": lambda v: 'NumberDecimal("%s")' % v,
-    "$uuid": lambda v: 'UUID("%s")' % v,
+    "$oid": lambda v: "ObjectId(%s)" % js_str(v),
+    "$date": lambda v: "ISODate(%s)" % js_str(v) if isinstance(v, str)
+    else "new Date(%s)" % js_number(v),
+    "$numberLong": lambda v: "NumberLong(%s)" % js_str(v),
+    "$numberInt": js_number,
+    "$numberDouble": js_number,
+    "$numberDecimal": lambda v: "NumberDecimal(%s)" % js_str(v),
+    "$uuid": lambda v: "UUID(%s)" % js_str(v),
 }
 
 
@@ -43,9 +44,8 @@ def _js(value, depth: int = 0) -> str:
             if key == "$binary":
                 return '"<binary>"'
             if key == "$regularExpression" and isinstance(value[key], dict):
-                pat = value[key].get("pattern", "")
-                opts = value[key].get("options", "")
-                return "/%s/%s" % (pat, opts)
+                return js_regex(value[key].get("pattern", ""),
+                                value[key].get("options", ""))
             if key == "$timestamp":
                 return "Timestamp(0, 0)"
         parts = ["%s: %s" % (json.dumps(k), _js(v, depth + 1))
@@ -58,7 +58,7 @@ def _js(value, depth: int = 0) -> str:
     if value is None:
         return "null"
     if isinstance(value, (int, float)):
-        return str(value)
+        return js_number(value)
     return json.dumps(value)
 
 
@@ -68,13 +68,31 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
 
     Returns None if the entry is not a reconstructible operation.
     """
+    parts = rebuild_parts(entry, explain, verbosity)
+    if parts is None:
+        return None
+    code, note = parts
+    return code + ("   // " + note if note else "")
+
+
+def rebuild_parts(entry: LogEntry, explain: bool = True,
+                  verbosity: str = "executionStats"
+                  ) -> Optional[Tuple[str, Optional[str]]]:
+    """The rebuilt command and an optional note for a comment, kept apart so
+    a wrapper such as EJSON.stringify(...) never closes inside the comment.
+
+    Every name and value from the log is quoted (see quoting.py): a
+    collection called x"); db.dropDatabase(); // must stay a string.
+    """
     attr = entry.attr or {}
     command = attr.get("command")
     if not isinstance(command, dict):
         return None
 
     ns = str(attr.get("ns") or "")
-    db = command.get("$db") or (ns.split(".", 1)[0] if "." in ns else "")
+    db = command.get("$db")
+    if not isinstance(db, str) or not db:
+        db = ns.split(".", 1)[0] if "." in ns else ""
     coll = None
     for key in ("find", "aggregate", "count", "distinct", "findAndModify",
                 "update", "delete"):
@@ -86,8 +104,8 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
     if not coll or not db:
         return None
 
-    base = 'db.getSiblingDB("%s").getCollection("%s")' % (db, coll)
-    suffix = '.explain("%s")' % verbosity if explain else ""
+    base = "db.getSiblingDB(%s).getCollection(%s)" % (js_str(db), js_str(coll))
+    suffix = ".explain(%s)" % js_str(verbosity) if explain else ""
 
     # A single update or delete logged by the WRITE component (every real
     # update line from 7.0 to 9.0): the command is the statement itself,
@@ -110,9 +128,9 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
             stmt = "%s.%s(%s)" % (base, method, _js(q))
             what = "delete"
         if explain:
-            return "%s.find(%s)%s   // %s predicate; the %s itself: %s" % (
-                base, _js(q), suffix, what, what, stmt)
-        return stmt
+            return ("%s.find(%s)%s" % (base, _js(q), suffix),
+                    "%s predicate; the %s itself: %s" % (what, what, stmt))
+        return stmt, None
 
     if "find" in command:
         filt = command.get("filter")
@@ -124,13 +142,13 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
         if isinstance(command.get("sort"), dict) and command["sort"]:
             call += ".sort(%s)" % _js(command["sort"])
         if command.get("skip"):
-            call += ".skip(%s)" % command["skip"]
+            call += ".skip(%s)" % js_number(command["skip"])
         if command.get("limit"):
-            call += ".limit(%s)" % command["limit"]
+            call += ".limit(%s)" % js_number(command["limit"])
         if command.get("hint"):
             call += ".hint(%s)" % _js(command["hint"])
         # skip/limit are numbers in the log; render only if they are
-        return call + suffix
+        return call + suffix, None
 
     if "aggregate" in command:
         pipeline = command.get("pipeline")
@@ -142,21 +160,22 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
         args = _js(pipeline)
         if opts:
             args += ", " + _js(opts)
-        return "%s.aggregate(%s)%s" % (base, args, suffix)
+        return "%s.aggregate(%s)%s" % (base, args, suffix), None
 
     if "count" in command:
         qq = command.get("query")
         return "%s.count(%s)%s" % (base, _js(qq if isinstance(qq, dict) else {}),
-                                   suffix)
+                                   suffix), None
 
     if "distinct" in command:
-        return '%s.distinct("%s", %s)%s' % (
-            base, command.get("key", ""), _js(command.get("query") or {}), suffix)
+        return "%s.distinct(%s, %s)%s" % (
+            base, js_str(command.get("key", "")),
+            _js(command.get("query") or {}), suffix), None
 
     if "findAndModify" in command:
         spec = {k: command[k] for k in ("query", "sort", "update", "remove",
                                         "new", "upsert") if k in command}
-        return "%s.findAndModify(%s)%s" % (base, _js(spec), suffix)
+        return "%s.findAndModify(%s)%s" % (base, _js(spec), suffix), None
 
     if "update" in command:
         # Real logs sometimes carry a count here rather than the array, so
@@ -175,10 +194,10 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
         if explain:
             # explain() on a cursor is the reliable way to see the plan for
             # the update's query predicate.
-            return ('%s.find(%s)%s   // update predicate; the update itself: '
-                    '%s.updateMany(%s, %s)' % (
-                        base, _js(q), suffix, base, _js(q), _js(u)))
-        return "%s.updateMany(%s, %s)" % (base, _js(q), _js(u))
+            return ("%s.find(%s)%s" % (base, _js(q), suffix),
+                    "update predicate; the update itself: %s.updateMany(%s, %s)"
+                    % (base, _js(q), _js(u)))
+        return "%s.updateMany(%s, %s)" % (base, _js(q), _js(u)), None
 
     if "delete" in command:
         deletes = command.get("deletes")
@@ -190,8 +209,8 @@ def to_mongosh(entry: LogEntry, explain: bool = True,
         if not isinstance(q, dict):
             return None
         if explain:
-            return "%s.find(%s)%s   // delete predicate" % (base, _js(q), suffix)
-        return "%s.deleteMany(%s)" % (base, _js(q))
+            return "%s.find(%s)%s" % (base, _js(q), suffix), "delete predicate"
+        return "%s.deleteMany(%s)" % (base, _js(q)), None
 
     return None
 
@@ -205,6 +224,10 @@ HEADER = """// Rebuilt by mdbkit from a slow-query log line.
 """
 
 
-def wrap_for_export(command: str) -> str:
-    """Wrap a rebuilt command so its output is valid JSON for `mdbkit explain`."""
-    return "%sEJSON.stringify(%s)\n" % (HEADER, command)
+def wrap_for_export(command: str, note: Optional[str] = None) -> str:
+    """Wrap a rebuilt command so its output is valid JSON for `mdbkit explain`.
+
+    The note goes on its own comment line above: on the same line it would
+    swallow the closing bracket of EJSON.stringify(...)."""
+    lead = "// %s\n" % note if note else ""
+    return "%s%sEJSON.stringify(%s)\n" % (HEADER, lead, command)

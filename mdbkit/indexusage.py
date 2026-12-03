@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 from .parser import num, text
+from .quoting import js_key, js_str
 
 SPECIAL = ("text", "2d", "2dsphere", "hashed", "geoHaystack")
 
@@ -64,7 +65,7 @@ class IndexInfo:
             any(f.endswith("$**") or f == "$**" for f, _ in self.key)
 
     def key_str(self) -> str:
-        return "{ %s }" % ", ".join("%s: %s" % (f, _fmt(v)) for f, v in self.key)
+        return "{ %s }" % ", ".join("%s: %s" % (js_key(f), _fmt(v)) for f, v in self.key)
 
 
 @dataclass
@@ -104,7 +105,7 @@ class Report:
 
 def _fmt(v) -> str:
     if isinstance(v, str):
-        return '"%s"' % v
+        return js_str(v)
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
     return str(v)
@@ -131,7 +132,8 @@ def _date(v) -> Optional[datetime]:
 
 def hide_command(i: IndexInfo) -> str:
     db, coll = i.ns.split(".", 1) if "." in i.ns else ("<db>", i.ns)
-    return 'db.getSiblingDB("%s").getCollection("%s").hideIndex("%s")' % (db, coll, i.name)
+    return "db.getSiblingDB(%s).getCollection(%s).hideIndex(%s)" % (
+        js_str(db), js_str(coll), js_str(i.name))
 
 
 def load(paths: List[str]) -> Tuple[Dict[str, List[IndexInfo]], List[dict],

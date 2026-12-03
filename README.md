@@ -1559,6 +1559,15 @@ Linux box the database actually runs on.
 are still read, and misread log lines are still the most useful thing to
 send.
 
+**v0.8.2 is a security fix: upgrade.** The commands mdbkit prints for you
+to paste (`--as-explain`, the plan cache lookup, `hideIndex`, the `--ns`
+hints) put names from the log or export in as they were. A crafted
+collection name, or a regex built from an application user's search text,
+could turn the printed line into one that runs something else when pasted.
+Every such value is now quoted. It also fixes `--explain-script` for updates
+and deletes, which wrote a script mongosh could not run. Details:
+[SECURITY.md](SECURITY.md#security-fixes).
+
 **Shipped in v0.8.1:** the `queryHash` of each shape in the `queries`
 table, `queries --shape <hash>` and `filter --query-hash`, to go from a
 shape back to its full log lines
@@ -1607,10 +1616,13 @@ the most valuable bug reports of all (redact literals first!).
 
 ## Security
 
-mdbkit is offline by design: the codebase contains no network code, never
-executes or evaluates input, and treats every log line as untrusted data
-(strict JSON parsing only — shell constructors are never evaluated). See
-[SECURITY.md](SECURITY.md) for the reporting process.
+mdbkit is offline by design: no analysis command contains network code
+(`lab` is the documented exception), nothing it reads is ever executed or
+evaluated, and every log line is treated as untrusted data (strict JSON
+parsing only — shell constructors are never evaluated). Commands it prints
+for you to paste quote every name taken from a log or export, so a crafted
+name cannot become code (fixed in 0.8.2). See [SECURITY.md](SECURITY.md)
+for what every release is checked for and the reporting process.
 
 ## Non-affiliation
 

@@ -8,6 +8,7 @@ from typing import List, Sequence
 from .advisor import Recommendation
 from .analysis import ConnectionReport, LogSummary, ShapeStats
 from .parser import ParseStats
+from .quoting import hex_id, js_str, sh_arg
 
 
 def dump_json(obj) -> str:
@@ -676,24 +677,30 @@ def render_shape_detail(s, stats) -> str:
             parts.append("  planCacheKey       : %s" % listed(s.plan_cache_keys))
         if s.query_shape_hashes:
             parts.append("  queryShapeHash     : %s" % listed(s.query_shape_hashes, 2))
-        first = (s.plan_cache_hashes or s.query_shape_hashes).most_common(1)[0][0]
-        parts.append("  the full log lines : mdbkit filter <log> --query-hash %s --last 5" % first)
-        parts.append("  as runnable explain: mdbkit filter <log> --query-hash %s --last 1 --as-explain"
-                     % first)
-        if s.plan_cache_hashes and not s.routed:
+        # Hashes and names below come from the log: a hash is only used in a
+        # command when it is hex, and names are quoted (see quoting.py).
+        first = hex_id((s.plan_cache_hashes or s.query_shape_hashes).most_common(1)[0][0])
+        if first:
+            parts.append("  the full log lines : mdbkit filter <log> --query-hash %s --last 5"
+                         % first)
+            parts.append("  as runnable explain: mdbkit filter <log> --query-hash %s --last 1 "
+                         "--as-explain" % first)
+        qh = hex_id(s.plan_cache_hashes.most_common(1)[0][0]) if s.plan_cache_hashes else None
+        if qh and not s.routed:
             db, _, coll = s.shape.ns.partition(".")
-            parts.append("  plan cache entry   : db.getSiblingDB(\"%s\").getCollection(\"%s\")"
-                         ".aggregate([{$planCacheStats: {}}, {$match: {queryHash: \"%s\"}}])"
-                         % (db, coll, s.plan_cache_hashes.most_common(1)[0][0]))
+            parts.append("  plan cache entry   : db.getSiblingDB(%s).getCollection(%s)"
+                         ".aggregate([{$planCacheStats: {}}, {$match: {queryHash: %s}}])"
+                         % (js_str(db), js_str(coll), js_str(qh)))
             parts.append("    (run on the member that logged it; only queries that had "
                          "more than one candidate plan are cached)")
-        if s.query_shape_hashes:
-            h = s.query_shape_hashes.most_common(1)[0][0]
+        h = hex_id(s.query_shape_hashes.most_common(1)[0][0]) if s.query_shape_hashes else None
+        if h:
             # Query settings apply to find, distinct and aggregate only.
             base_op = s.shape.operation.replace("getMore(", "").rstrip(")")
             if base_op in ("find", "distinct", "aggregate"):
                 parts.append("  pin or block this shape without a code change (8.0+):")
-                parts.append("    db.adminCommand({setQuerySettings: \"%s\", settings: {...}})" % h)
+                parts.append("    db.adminCommand({setQuerySettings: %s, settings: {...}})"
+                             % js_str(h))
         parts.append("")
     if s.shape.operation == "insert":
         if s.waiting_pct is not None and s.waiting_pct >= 40:
@@ -706,9 +713,9 @@ def render_shape_detail(s, stats) -> str:
                          "write concern.")
     elif s.routed:
         parts.append("next: the plan is on the shards: mdbkit queries <shard log> "
-                     "--ns %s" % s.shape.ns)
+                     "--ns %s" % sh_arg(s.shape.ns))
     else:
-        parts.append("next: mdbkit advise <log> --ns %s" % s.shape.ns)
+        parts.append("next: mdbkit advise <log> --ns %s" % sh_arg(s.shape.ns))
     return "\n".join(parts)
 
 

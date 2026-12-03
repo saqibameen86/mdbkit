@@ -35,6 +35,7 @@ from .audit import KNOWN as _AUDIT_KNOWN
 from .parser import (ID_CONN_ACCEPTED, ID_LISTENING, ID_SHUTDOWN,
                      ID_SLOW_IN_PROGRESS, ID_STARTUP, LogEntry, ParseStats,
                      expand_paths, iter_entries, iter_entries_multi, num, text)
+from .quoting import sh_arg
 
 AUDIT_IDS = frozenset(_AUDIT_KNOWN)
 # "mongod startup complete", whose attr says whether the previous shutdown
@@ -836,8 +837,9 @@ class TriageEngine:
                 s.shape.ns, s.shape.operation, s.count, _ms(s.total_ms),
                 s.shape.pretty()[:60])
              for s in shapes[:3]],
-            ("Plans are in the shard logs: mdbkit advise <shard log> --ns %s" % ns
-             if self.sharding.role == "mongos" else "mdbkit advise <log> --ns %s" % ns)))
+            ("Plans are in the shard logs: mdbkit advise <shard log> --ns %s" % sh_arg(ns)
+             if self.sharding.role == "mongos"
+             else "mdbkit advise <log> --ns %s" % sh_arg(ns))))
 
         out.extend(self._waiting_findings(shapes))
         return out

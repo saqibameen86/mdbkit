@@ -24,6 +24,7 @@ from .render import (
     render_summary,
 )
 from .scripts import INDEXES_SCRIPT, SCHEMA_SCRIPT
+from .quoting import sh_arg
 
 
 def _warn_if_pre44(stats: ParseStats) -> None:
@@ -149,14 +150,14 @@ def _emit(entry, as_explain: bool, wrap: bool):
     not abort a filter run over a million-line file."""
     if not as_explain:
         return entry.raw
-    from .rebuild import to_mongosh, wrap_for_export
+    from .rebuild import rebuild_parts, to_mongosh, wrap_for_export
     try:
-        cmd = to_mongosh(entry)
+        if wrap:
+            parts = rebuild_parts(entry)
+            return wrap_for_export(*parts) if parts else None
+        return to_mongosh(entry)
     except Exception:
         return None
-    if cmd is None:
-        return None
-    return wrap_for_export(cmd) if wrap else cmd
 
 
 def cmd_filter(args) -> int:
@@ -666,12 +667,13 @@ def cmd_demo(args) -> int:
                 msg.append("wrote %s" % path)
         msg.append("")
         msg.append("Try:")
-        msg.append("  mdbkit loginfo %s" % args.out)
-        msg.append("  mdbkit queries %s" % args.out)
-        msg.append("  mdbkit triage %s --window 0 --no-sysprobe" % args.out)
+        out = sh_arg(args.out)
+        msg.append("  mdbkit loginfo %s" % out)
+        msg.append("  mdbkit queries %s" % out)
+        msg.append("  mdbkit triage %s --window 0 --no-sysprobe" % out)
         if args.with_extras:
             msg.append("  mdbkit advise %s --indexes indexes.json "
-                       "--schema schema.json" % args.out)
+                       "--schema schema.json" % out)
             msg.append("  mdbkit explain explain.json")
         print("\n".join(msg), file=sys.stderr)
     else:
@@ -715,7 +717,7 @@ def cmd_lab(args) -> int:
             print("")
             print("Next:")
             print("  mdbkit lab seed                     # sample data + workload")
-            print("  mdbkit queries %s" % lab.log_paths(state)[0])
+            print("  mdbkit queries %s" % sh_arg(lab.log_paths(state)[0]))
             print("  mdbkit lab destroy --yes            # remove it all")
         elif args.lab_action == "status":
             state = lab.status(args.dir)
@@ -737,12 +739,12 @@ def cmd_lab(args) -> int:
                 print("")
                 print("Now analyse what it produced:")
                 first = lab.log_paths(state)[0]
-                print("  mdbkit queries %s" % first)
-                print("  mdbkit advise %s" % first)
+                print("  mdbkit queries %s" % sh_arg(first))
+                print("  mdbkit advise %s" % sh_arg(first))
                 if state.get("sharded"):
                     from .lab import DEFAULT_DIR
                     print("  mdbkit triage $(mdbkit lab logs%s | head -1) --window 0"
-                          % ("" if args.dir == DEFAULT_DIR else " --dir %s" % args.dir))
+                          % ("" if args.dir == DEFAULT_DIR else " --dir %s" % sh_arg(args.dir)))
         elif args.lab_action == "stop":
             n = lab.stop(args.dir, echo=_lab_echo)
             print("stopped %d node(s)" % n)

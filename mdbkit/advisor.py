@@ -25,6 +25,7 @@ from .analysis import (
     RANGE_OPS,
     ShapeStats,
 )
+from .quoting import js_key, js_str, sh_arg
 
 Confidence = str  # "high" | "medium" | "low"
 
@@ -46,7 +47,8 @@ class Recommendation:
     )
 
     def candidate_str(self) -> str:
-        return "{ " + ", ".join(f"{f}: {d}" for f, d in self.candidate) + " }"
+        return "{ " + ", ".join("%s: %s" % (js_key(f), d if isinstance(d, int) else js_str(d))
+                                for f, d in self.candidate) + " }"
 
     def to_dict(self) -> dict:
         return {
@@ -234,7 +236,7 @@ def advise(
             caveats.append(
                 "Based on a single explain document — confirm this query shape "
                 "is frequent enough to justify an index "
-                "(mdbkit queries <log> --ns %s)." % shape.ns
+                "(mdbkit queries <log> --ns %s)." % sh_arg(shape.ns)
             )
 
         # Flags from the shape.

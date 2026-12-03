@@ -2,6 +2,12 @@ name: CI
 on:
   push: { branches: [main] }
   pull_request:
+
+# Tests only read the code. A compromised action, or a pull request's code,
+# then gets a token that cannot push, tag or change settings.
+permissions:
+  contents: read
+
 jobs:
   test:
     # Pinned: ubuntu-latest moved to 26.04, which has no Python 3.8 or 3.9
@@ -12,8 +18,12 @@ jobs:
       matrix:
         python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      # Actions are pinned to a commit, not a tag: a tag can be moved to other
+      # code, a commit cannot. Dependabot (.github/dependabot.yml) proposes
+      # updates as pull requests.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09      # v5.1.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with: { python-version: "${{ matrix.python-version }}" }
       - run: pip install -e ".[dev]"
       - run: pytest -q
