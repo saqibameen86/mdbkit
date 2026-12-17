@@ -23,6 +23,8 @@ import zlib
 from datetime import datetime, timezone
 from typing import Iterator, Optional
 
+from .timefmt import convert
+
 # Well-known logv2 message ids we care about.
 ID_SLOW_QUERY = 51803
 ID_CONN_ACCEPTED = 22943
@@ -139,8 +141,8 @@ def _parse_ts(value) -> Optional[datetime]:
         millis = value.get("$numberLong")
         if millis is not None:
             try:
-                return datetime.fromtimestamp(int(millis) / 1000.0,
-                                              tz=timezone.utc)
+                return convert(datetime.fromtimestamp(int(millis) / 1000.0,
+                                                      tz=timezone.utc))
             except (ValueError, OSError, OverflowError, TypeError):
                 return None
     if isinstance(value, str):
@@ -153,7 +155,7 @@ def _parse_ts(value) -> Optional[datetime]:
         # naive and aware datetimes, which cannot be compared.
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
-        return ts
+        return convert(ts)
     return None
 
 

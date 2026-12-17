@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterator, List, Optional, Tuple
 
+from .timefmt import convert
+
 MASK64 = (1 << 64) - 1
 MAX_CHUNK_BYTES = 256 * 1024 * 1024  # refuse absurd/corrupt sizes
 MAX_SAMPLES = 100_000  # mongod writes ~300 per chunk
@@ -309,7 +311,7 @@ class Chunk:
 
 
 def _to_dt(ms: int) -> datetime:
-    return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
+    return convert(datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc))
 
 
 def iter_documents(path: str) -> Iterator[dict]:
@@ -637,6 +639,10 @@ class Series:
                 "avg": self.total / float(self.n), "last": self.last}
 
 
+# Derived series and the curated columns they are computed from.
+DERIVED_INPUTS = {"repl.lagMs": ("_repl.memberOptime",)}
+
+
 class FtdcReader:
     """Streaming reader over one file or a diagnostic.data directory.
 
@@ -647,6 +653,11 @@ class FtdcReader:
     def __init__(self, wanted: Optional[List[str]] = None,
                  sample_secs: int = 1, keep_values: bool = True,
                  on_chunk=None, progress=None):
+        # A derived metric is computed from other columns: asking for it
+        # alone (--metric repl.lagMs) must still decode its inputs.
+        if wanted:
+            extra = [d for w in wanted for d in DERIVED_INPUTS.get(w, ()) if d not in wanted]
+            wanted = list(wanted) + extra
         self.wanted = wanted
         self.sample_secs = sample_secs
         self.keep_values = keep_values
@@ -778,7 +789,7 @@ class FtdcReader:
         step = self.sample_secs
         t0s = chunk.ts.timestamp()
         t0 = chunk.ts
-        t1 = datetime.fromtimestamp(t0s + (n - 1) * step, tz=timezone.utc)
+        t1 = convert(datetime.fromtimestamp(t0s + (n - 1) * step, tz=timezone.utc))
         if self.first_ts is None:
             self.first_ts = t0
         self.last_ts = t1
@@ -791,17 +802,23 @@ class FtdcReader:
                        if label.startswith("_repl.memberOptime[")]
         if len(optime_cols) >= 2:
             rows = [chunk.rows[i] for i in optime_cols]
-            lag = []
+            lag, at = [], []
             for j in range(n):
                 vals = [r[j] for r in rows if j < len(r) and r[j]]
                 if len(vals) >= 2:
                     lag.append(max(vals) - min(vals))
+                    at.append(j)
             if lag:
                 s = self.series.get("repl.lagMs")
                 if s is None:
                     s = self.series["repl.lagMs"] = Series(
                         "repl.lagMs", "derived", "gauge")
                 s.observe(lag, t0, t1, step)
+                if self.keep_values:   # so timeline and export can show it
+                    s.values.extend(lag)
+                    s.times.extend(
+                        convert(datetime.fromtimestamp(t0s + j * step, tz=timezone.utc))
+                        for j in at)
 
         cols = {label: idx for label, _k, idx in plan}
         if "cache.usedBytes" in cols and "cache.maxBytes" in cols:
@@ -818,7 +835,7 @@ class FtdcReader:
                     self.dirty_pct_peak = d
                 if 100.0 * used[j] / mx[j] >= 95.0 or d >= 20.0:
                     self.cache_hot_samples += 1
-                    at = datetime.fromtimestamp(t0s + j * step, tz=timezone.utc)
+                    at = convert(datetime.fromtimestamp(t0s + j * step, tz=timezone.utc))
                     if self.cache_hot_first is None:
                         self.cache_hot_first = at
                     self.cache_hot_last = at
@@ -833,12 +850,12 @@ class FtdcReader:
             if self.keep_values:
                 s.values.extend(vals)
                 s.times.extend(
-                    datetime.fromtimestamp(t0s + i * step, tz=timezone.utc)
+                    convert(datetime.fromtimestamp(t0s + i * step, tz=timezone.utc))
                     for i in range(n))
             if emit is not None:
                 emit[label] = vals
         if self.on_chunk:
-            times = [datetime.fromtimestamp(t0s + i * step, tz=timezone.utc)
+            times = [convert(datetime.fromtimestamp(t0s + i * step, tz=timezone.utc))
                      for i in range(n)]
             self.on_chunk(times, emit)
 

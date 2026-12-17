@@ -7,6 +7,7 @@ from typing import List, Sequence
 
 from .advisor import Recommendation
 from .analysis import ConnectionReport, LogSummary, ShapeStats
+from .timefmt import convert, zone
 from .parser import ParseStats
 from .quoting import hex_id, js_str, sh_arg
 
@@ -367,8 +368,8 @@ def render_ftdc_summary(reader, file_count: int) -> str:
     parts = ["== mdbkit ftdc summary =="]
     span = ""
     if reader.first_ts and reader.last_ts:
-        span = "  %s -> %s UTC" % (reader.first_ts.strftime("%Y-%m-%d %H:%M"),
-                                   reader.last_ts.strftime("%H:%M"))
+        span = "  %s -> %s %s" % (reader.first_ts.strftime("%Y-%m-%d %H:%M"),
+                                  reader.last_ts.strftime("%H:%M"), zone(reader.last_ts))
     parts.append("files: %d   chunks: %d   samples: %s%s" % (
         file_count, reader.chunks, format(reader.samples, ","), span))
     if reader.errors:
@@ -473,7 +474,7 @@ def render_ftdc_timeline(reader, step: int = 60, show_internal: bool = False) ->
     rows = []
     prev_last = {}
     for key in order:
-        row = [datetime.fromtimestamp(key, tz=timezone.utc).strftime(
+        row = [convert(datetime.fromtimestamp(key, tz=timezone.utc)).strftime(
             "%H:%M" if step % 60 == 0 else "%H:%M:%S")]
         for lb in labels:
             pts = buckets[key].get(lb) or []
@@ -492,7 +493,8 @@ def render_ftdc_timeline(reader, step: int = 60, show_internal: bool = False) ->
             else:
                 row.append(_human(max(v for _, v in pts), lb))
         rows.append(row)
-    parts.append(_table(["UTC"] + labels, rows))
+    first = convert(datetime.fromtimestamp(order[0], tz=timezone.utc)) if order else None
+    parts.append(_table([zone(first) or "UTC"] + labels, rows))
     parts.append("")
     parts.append("Gauges show the peak within each %ds bucket; counters "
                  "(ops.*, sys.cpu.*, ...) show their rate per second." % step)

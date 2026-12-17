@@ -1,3 +1,3 @@
 """mdbkit — an offline toolkit for MongoDB structured logs and index advice."""
 
-__version__ = "0.8.2"
+__version__ = "0.8.3"

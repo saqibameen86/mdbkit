@@ -1135,6 +1135,43 @@ contains metrics only, never document contents.
 
 ---
 
+### Time zones and sharing output — `--tz`, `--redact`
+
+Every analysis command takes both.
+
+**`--tz ZONE`** shows every time in one clock: `utc`, `local`, an offset
+such as `+05:30`, or a name such as `Asia/Kolkata` (Python 3.9+). Without it,
+log times are shown as the log wrote them, in the server's own offset, so
+they match what you grep for in the raw file; FTDC and index exports are in
+UTC. Headers say which zone they are in. Use `--tz` when you compare a log
+with FTDC, or servers in different time zones:
+
+```bash
+mdbkit triage node*.log.gz --window 0 --tz utc
+#   window: 2026-10-03 03:42 -> 03:46 UTC   (4,471 lines scanned)
+mdbkit ftdc summary diagnostic.data --tz utc       # the same clock
+```
+
+Times are converted where they are read, so text, `--json` and `--report`
+output all agree. `filter` prints raw log lines unchanged.
+
+**`--redact`** replaces IP addresses and host names with placeholders before
+you share the output with another team, a vendor or a GitHub issue:
+
+```bash
+mdbkit host /var/log/mongodb/*/mongod.log --redact
+#   == mdbkit host: 8 instance(s) on host-1 ==
+#   - host-1:29021: 1 unclean start(s)
+```
+
+The same address always gets the same placeholder within one run (`ip-1`,
+`host-2`), so "one client opened 300 connections" still reads correctly.
+Ports, `127.0.0.1`, `::1`, `localhost` and `0.0.0.0` are kept: they
+identify nothing, and are often the point of a finding. It hides where the
+traffic came from, not what it did: namespaces, user names and the raw log
+lines `filter` prints are left as they are. It also applies to `--report`
+files and `--json`.
+
 ### Shareable reports — `--report FILE`
 
 `triage` and `queries` can write a self-contained report instead of printing to
@@ -1558,6 +1595,12 @@ Linux box the database actually runs on.
 **v0.8 is a long-term release.** Nothing further is scheduled. Bug reports
 are still read, and misread log lines are still the most useful thing to
 send.
+
+**Shipped in v0.8.3**, from issue #5 after the Bengaluru MongoDB user
+group talk: `--tz` shows every time in one clock (`utc`, `local`,
+`+05:30`), and `--redact` hides IP addresses and host names before you share
+output. Also fixed: `ftdc timeline --metric repl.lagMs` showed nothing. See
+[Time zones and sharing output](#time-zones-and-sharing-output----tz---redact).
 
 **v0.8.2 is a security fix: upgrade.** The commands mdbkit prints for you
 to paste (`--as-explain`, the plan cache lookup, `hideIndex`, the `--ns`

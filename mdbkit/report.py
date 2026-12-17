@@ -175,6 +175,8 @@ class Report:
         if fmt is None:
             fmt = "html" if path.lower().endswith((".html", ".htm")) else "md"
         body = self.to_html() if fmt == "html" else self.to_markdown()
+        from . import redact
+        body = redact.text(body)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(body)
         return path

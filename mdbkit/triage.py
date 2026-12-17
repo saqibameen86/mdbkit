@@ -36,6 +36,7 @@ from .parser import (ID_CONN_ACCEPTED, ID_LISTENING, ID_SHUTDOWN,
                      ID_SLOW_IN_PROGRESS, ID_STARTUP, LogEntry, ParseStats,
                      expand_paths, iter_entries, iter_entries_multi, num, text)
 from .quoting import sh_arg
+from .timefmt import zone
 
 AUDIT_IDS = frozenset(_AUDIT_KNOWN)
 # "mongod startup complete", whose attr says whether the previous shutdown
@@ -1224,7 +1225,7 @@ def ftdc_findings(path: str, ts_from=None, ts_to=None, tz=None) -> List[Finding]
             return "?"
         if tz is not None and t.tzinfo is not None:
             return t.astimezone(tz).strftime("%H:%M:%S" if secs else "%H:%M")
-        return t.strftime("%H:%M:%S" if secs else "%H:%M") + (" UTC" if label else "")
+        return t.strftime("%H:%M:%S" if secs else "%H:%M") + ((" " + zone(t)) if label and zone(t) else "")
 
     def dur(seconds):
         seconds = int(round(seconds))
@@ -1649,9 +1650,9 @@ def render_triage(findings: List[Finding], stats: ParseStats, cutoff) -> str:
     parts = ["== mdbkit triage: what happened recently? =="]
     if stats.first_ts and stats.last_ts:
         start = cutoff or stats.first_ts
-        parts.append("window: %s -> %s   (%s lines scanned)" % (
+        parts.append("window: %s -> %s %s   (%s lines scanned)" % (
             start.strftime("%Y-%m-%d %H:%M"),
-            stats.last_ts.strftime("%H:%M"), format(stats.parsed, ",")))
+            stats.last_ts.strftime("%H:%M"), zone(stats.last_ts), format(stats.parsed, ",")))
     counts = Counter(f.severity for f in findings)
     parts.append("findings: %d critical, %d warning, %d ok/info" % (
         counts.get("CRIT", 0), counts.get("WARN", 0),

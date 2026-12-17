@@ -25,6 +25,7 @@ from .render import (
 )
 from .scripts import INDEXES_SCRIPT, SCHEMA_SCRIPT
 from .quoting import sh_arg
+from .timefmt import assume, zone
 
 
 def _warn_if_pre44(stats: ParseStats) -> None:
@@ -305,9 +306,9 @@ def cmd_triage(args) -> int:
         from .report import Report, stamp
         win = ""
         if stats.first_ts and stats.last_ts:
-            win = "window %s -> %s" % (
+            win = "window %s -> %s %s" % (
                 (cutoff or stats.first_ts).strftime("%Y-%m-%d %H:%M"),
-                stats.last_ts.strftime("%H:%M"))
+                stats.last_ts.strftime("%H:%M"), zone(stats.last_ts))
         rep = Report("MongoDB incident triage", stamp(win))
         rep.findings("Findings", findings)
         path = rep.write(args.report)
@@ -417,9 +418,9 @@ def _ftdc_window(path, args):
     from datetime import timezone
 
     def utc(v):
-        # FTDC time is UTC; a value without an offset is read as UTC too
-        t = parse_when(v)
-        return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t
+        # FTDC time is UTC; a value without an offset is read in the --tz
+        # clock if one was given, else as UTC
+        return assume(parse_when(v), timezone.utc)
     ts_from = utc(args.ts_from) if args.ts_from else None
     ts_to = utc(args.ts_to) if args.ts_to else None
     if ts_from or ts_to or getattr(args, "all", False):
@@ -466,6 +467,11 @@ def cmd_ftdc(args) -> int:
     if args.action in ("timeline", "export"):
         reader.keep_values = True
     reader.read(args.path, ts_from=ts_from, ts_to=ts_to)
+    if args.metric:
+        # show what was asked for, not the inputs decoded to derive it
+        asked = set(args.metric)
+        reader.series = {k: v for k, v in reader.series.items()
+                         if k in asked or k.split("[", 1)[0] in asked}
     if reader.chunks == 0:
         print("warning: no metric chunks decoded from %d file(s)" % len(files),
               file=sys.stderr)
@@ -1084,7 +1090,48 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("kind", choices=["schema", "indexes", "serverstatus"])
     sp.set_defaults(func=cmd_export_script)
 
+    def tz_arg(value):
+        from .timefmt import parse_tz
+        try:
+            parse_tz(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc))
+        return value
+
+    def leaves(parser):
+        found = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        if not found:
+            return [parser]
+        return [leaf for action in found for child in action.choices.values()
+                for leaf in leaves(child)]
+
+    targets = [leaf for name, sp in sub.choices.items()
+               if name not in ("lab", "export-script", "demo") for leaf in leaves(sp)]
+    for sp in targets:
+        sp.add_argument("--tz", type=tz_arg, metavar="ZONE",
+                        help="show every time in one clock: utc, local, an offset "
+                             "such as +05:30, or a name such as Asia/Kolkata "
+                             "(Python 3.9+). Default: log times as the log wrote "
+                             "them, FTDC and index exports in UTC")
+        sp.add_argument("--redact", action="store_true",
+                        help="replace IP addresses and host names with stable "
+                             "placeholders (ip-1, host-2) before sharing the "
+                             "output; ports, namespaces and log content are kept")
     return p
+
+
+class _RedactStream:
+    """--redact for stderr, written as it comes (progress lines, notes)."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, data):
+        from . import redact
+        return self._stream.write(redact.text(data))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
 
 
 def main(argv=None) -> int:
@@ -1092,10 +1139,21 @@ def main(argv=None) -> int:
     if getattr(args, "command", None) == "lab" and not args.dir:
         from .lab import DEFAULT_DIR
         args.dir = DEFAULT_DIR
+    from . import redact, timefmt
+    timefmt.set_target(getattr(args, "tz", None))
+    redact.reset()
+    buffered = None
     real_out, real_err = sys.stdout, sys.stderr
+    out, err = real_out, real_err
+    if getattr(args, "redact", False):
+        redact.enable()
+        # stdout is held until the command ends, so a host name first seen
+        # late in the output is still hidden everywhere it appeared
+        buffered = out = redact.Buffer(real_out)
+        err = _RedactStream(real_err)
     # stderr keeps \r for the FTDC progress line; stdout keeps nothing.
-    sys.stdout = _SafeStream(real_out)
-    sys.stderr = _SafeStream(real_err, allow=(0x09, 0x0a, 0x0d))
+    sys.stdout = _SafeStream(out)
+    sys.stderr = _SafeStream(err, allow=(0x09, 0x0a, 0x0d))
     try:
         return args.func(args)
     except (FileNotFoundError, IsADirectoryError, PermissionError,
@@ -1108,6 +1166,11 @@ def main(argv=None) -> int:
         return 0
     finally:
         sys.stdout, sys.stderr = real_out, real_err
+        if buffered is not None:
+            try:
+                buffered.close_into()
+            except BrokenPipeError:
+                pass
 
 
 if __name__ == "__main__":

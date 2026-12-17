@@ -59,6 +59,8 @@ work. The principles are not negotiable.
 * **0.8.2** security fix: names from a log or export are quoted in every
   command mdbkit prints for you to paste; `--explain-script` fixed for
   updates and deletes; CI actions pinned to commits with read-only access.
+* **0.8.3** `--tz` and `--redact` on every analysis command (issue #5);
+  `ftdc timeline` shows the derived `repl.lagMs`.
 
 ## Ideas, not scheduled
 

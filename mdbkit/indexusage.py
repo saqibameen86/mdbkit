@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .parser import num, text
 from .quoting import js_key, js_str
+from .timefmt import convert
 
 SPECIAL = ("text", "2d", "2dsphere", "hashed", "geoHaystack")
 
@@ -118,13 +119,13 @@ def _date(v) -> Optional[datetime]:
             v = v.get("$numberLong")
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         try:
-            return datetime.fromtimestamp(v / 1000.0, tz=timezone.utc)
+            return convert(datetime.fromtimestamp(v / 1000.0, tz=timezone.utc))
         except (OverflowError, OSError, ValueError):
             return None
     if isinstance(v, str) and v:
         try:
             d = datetime.fromisoformat(v.replace("Z", "+00:00"))
-            return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            return convert(d if d.tzinfo else d.replace(tzinfo=timezone.utc))
         except ValueError:
             return None
     return None
