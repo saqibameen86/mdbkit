@@ -696,7 +696,14 @@ class ConnectionAggregator:
             doc = _d(attr.get("doc"))
             app = _d(doc.get("application")).get("name")
             app = text(app) if app else app
-            ip = _ip_of(attr.get("remote", "")) or self._conn_ip.get(entry.ctx, "")
+            remote = attr.get("remote")
+            if remote:
+                ip = _ip_of(remote)
+            else:
+                # _ip_of("") returns "unknown" (truthy), so it cannot be used
+                # as the "no remote" test: fall back to the IP recorded when
+                # this connection was accepted.
+                ip = self._conn_ip.get(entry.ctx) or "unknown"
             if app:
                 self.report.app_names[app] += 1
                 if ip:
