@@ -329,3 +329,25 @@ def test_ddl_ops_are_noise():
         agg = QueryAggregator()
         agg.consume(parse_line(line))
         assert agg.results() == [], "%s should be filtered as noise" % op
+
+
+def test_client_metadata_without_remote_uses_the_accepted_connection_ip():
+    """A 'client metadata' line with no remote must be attributed to the IP
+    that connection was accepted from, not to 'unknown'."""
+    import json
+    from mdbkit.analysis import ConnectionAggregator
+    from mdbkit.parser import parse_line
+
+    def line(msg_id, ctx, msg, attr):
+        return json.dumps({"t": {"$date": "2026-07-01T08:00:00.000+00:00"},
+                           "s": "I", "c": "NETWORK", "id": msg_id,
+                           "ctx": ctx, "msg": msg, "attr": attr})
+
+    agg = ConnectionAggregator()
+    agg.consume(parse_line(line(22943, "listener", "Connection accepted",
+                                {"remote": "10.0.0.5:53210",
+                                 "connectionId": 11, "connectionCount": 1})))
+    agg.consume(parse_line(line(51800, "conn11", "client metadata",
+                                {"doc": {"application": {"name": "OrderService"}}})))
+    assert dict(agg.report.ip_apps["10.0.0.5"]) == {"OrderService": 1}
+    assert "unknown" not in agg.report.ip_apps
